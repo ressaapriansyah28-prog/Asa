@@ -4,6 +4,7 @@
   const L = window.Logic, S = window.Store, M = window.Motion;
   const $ = (q, el = document) => el.querySelector(q);
   const view = $('#view'), sheet = $('#sheet'), askBox = $('#ask'), cheerBox = $('#cheer'), toastBox = $('#toast');
+  const VERSION = 5; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
   let state = S.load();
 
   // ---------- Pembantu ----------
@@ -132,21 +133,21 @@
       const k = el.dataset[key], v = Number(el.dataset[val]), old = lastVal.get(k) || 0;
       if (!k) return;
       lastVal.set(k, v);
-      if (Math.abs(old - v) > 1e-6) fn(el, old, v);
+      if (Math.abs(old - v) > 1e-6) { const run = el._run = (el._run || 0) + 1; fn(el, old, v, () => el.isConnected && el._run === run); }
     });
-    each('[data-sun]', 'sun', 'p', (el, a, b) => M.tween(a, b, 1300, v => {
-      if (!el.isConnected) return false;
+    each('[data-sun]', 'sun', 'p', (el, a, b, live) => M.tween(a, b, 1300, v => {
+      if (!live()) return false;
       const [x, y] = at(v);
       el.querySelectorAll('circle').forEach(c => { c.setAttribute('cx', x); c.setAttribute('cy', y); });
       $('.glow', el).setAttribute('r', 54 + 40 * v);
       $('.done', el).setAttribute('d', v > 0 ? path(v) : '');
       const n = $('.big', el); if (n) n.textContent = pct(v);
     }));
-    each('[data-bar]', 'bar', 'p', (el, a, b) => M.tween(a, b, 1000, v => { if (!el.isConnected) return false; el.style.width = v * 100 + '%'; }));
-    each('[data-ring]', 'ring', 'p', (el, a, b) => {
+    each('[data-bar]', 'bar', 'p', (el, a, b, live) => M.tween(a, b, 1000, v => { if (!live()) return false; el.style.width = v * 100 + '%'; }));
+    each('[data-ring]', 'ring', 'p', (el, a, b, live) => {
       if (b >= 1) return M.pop(el);
       const c = $('.v', el), len = 2 * Math.PI * 18;
-      if (c) M.tween(Math.min(a, 1), b, 900, v => { if (!el.isConnected) return false; c.style.stroke = v ? '' : 'none'; c.setAttribute('stroke-dashoffset', len * (1 - v)); });
+      if (c) M.tween(Math.min(a, 1), b, 900, v => { if (!live()) return false; c.style.stroke = v ? '' : 'none'; c.setAttribute('stroke-dashoffset', len * (1 - v)); });
     });
   }
 
@@ -311,11 +312,11 @@
     const r = route(), prev = shownRoute, moved = prev !== null && prev !== r;
     const tabOf = x => x.startsWith('impian') ? 1 : Math.max(0, TABS.findIndex(t => t[0] === x));
     const tab = tabOf(r), inDetail = r.startsWith('impian-'), wasDetail = !!prev && prev.startsWith('impian-');
-    const open = moved ? [] : [...view.querySelectorAll('details[open]')].map(d => d.dataset.keep);
     const was = prev === null || plainNav ? null : M.before(view, moved);
     if (prev === 'impian' && moved) listScroll = scrollY;
-    view.innerHTML = inDetail ? pageDream(r.slice(7)) : [pageHome, pageDreams, pageEval, pageNotes][tab]();
-    view.querySelectorAll('details').forEach(d => { d.open = open.includes(d.dataset.keep); });
+    const html = inDetail ? pageDream(r.slice(7)) : [pageHome, pageDreams, pageEval, pageNotes][tab]();
+    if (prev === null || moved) view.innerHTML = html;
+    else { const t = document.createElement('template'); t.innerHTML = html; M.patch(view, t.content); }
     if (moved) scrollTo(0, r === 'impian' && wasDetail ? listScroll : 0);
     shownRoute = r;
 
@@ -364,7 +365,7 @@
     const chips = [...new Set([tr && need > 0 ? Math.min(need, left) : 0, left].filter(n => n > 0))];
     openSheet('Catat progres', `
       <div><h3>${esc(kr.title)}</h3><p class="soft small">Sekarang ${esc(qty(L.krNow(kr, state.logs), kr.unit))}, target ${esc(qty(kr.to, kr.unit))}</p></div>
-      <label class="f"><span>${down ? 'Berkurang berapa?' : 'Tambah berapa?'}${kr.unit ? ` (${esc(kr.unit)})` : ''}</span><input name="amount" data-num inputmode="decimal" autocomplete="off" placeholder="0" autofocus></label>
+      <label class="f"><span>${down ? 'Berkurang berapa?' : 'Tambah berapa?'}${kr.unit ? ` (${esc(kr.unit)})` : ''}</span><input name="amount" data-num inputmode="decimal" autocomplete="off" placeholder="0"></label>
       <div class="chips">${chips.map((n, i) => `<button type="button" class="chip" data-act="fill" data-n="${n}">${chips.length > 1 && i === 0 ? 'Sisa target ini' : 'Semua sisa'}: ${esc(qty(n, kr.unit))}</button>`).join('')}</div>
       <label class="f"><span>Tanggal</span><input type="date" name="date" value="${now}" max="${now}"></label>`,
       'Simpan progres', f => {
@@ -373,6 +374,10 @@
         if (!date || date > now) return fail('Pilih tanggal hari ini atau sebelumnya.', '[name=date]');
         closeSheet(true); addLog(dream, kr, target, date, n);
       });
+    // Di layar sentuh keyboard baru muncul saat kolomnya diketuk, supaya jendela tidak terdorong saat terbuka.
+    if (matchMedia('(pointer: coarse)').matches) return;
+    const field = $('[name=amount]', sheet);
+    setTimeout(() => { if (sheet.open && field.isConnected && !/INPUT|SELECT/.test(document.activeElement.nodeName)) field.focus({ preventScroll: true }); }, 380);
   }
 
   // Catatan
@@ -590,7 +595,8 @@
       <fieldset><legend>Data kamu</legend><p class="small soft">Impian dan curhatmu hanya tersimpan di browser perangkat ini. Unduh cadangan sesekali supaya aman saat ganti HP atau membersihkan browser.</p>
         <button type="button" class="btn quiet" data-act="export">Unduh cadangan</button>
         <label class="btn quiet" style="cursor:pointer">Pulihkan dari cadangan<input type="file" id="restore" accept="application/json,.json" style="position:absolute;opacity:0;width:1px;height:1px"></label>
-        <button type="button" class="btn danger" data-act="reset">Hapus semua data</button></fieldset>`,
+        <button type="button" class="btn danger" data-act="reset">Hapus semua data</button></fieldset>
+      <p class="small soft">Asa versi ${VERSION}</p>`,
       'Simpan pengaturan', f => { state.name = f.get('name').trim(); state.theme = f.get('theme'); setTheme(); closeSheet(true); commit(); toast('Pengaturan tersimpan'); });
   }
   function setTheme() {
@@ -656,5 +662,5 @@
   if (state.theme !== 'auto') setTheme();
   render();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 })();
