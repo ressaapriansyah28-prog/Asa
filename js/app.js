@@ -4,8 +4,10 @@
   const L = window.Logic, S = window.Store, M = window.Motion;
   const $ = (q, el = document) => el.querySelector(q);
   const view = $('#view'), sheet = $('#sheet'), askBox = $('#ask'), cheerBox = $('#cheer'), toastBox = $('#toast');
-  const VERSION = 6; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
+  const VERSION = 10; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
   let state = S.load();
+
+  const native = window.AsaApp; // hanya ada di aplikasi Android
 
   // ---------- Pembantu ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -85,10 +87,22 @@
     const fresh = L.BADGES.filter(b => !state.badges[b.id] && b.test(state, now));
     fresh.forEach(b => { state.badges[b.id] = now; });
     const ok = S.save(state);
-    render();
+    render(); syncRemind();
     if (!ok) toast('Data belum tersimpan. Penyimpanan browser penuh atau diblokir.');
     return fresh;
   }
+  // Pengingat harian, hanya di aplikasi Android versi terbaru
+  const canRemind = !!native && typeof native.remind === 'function';
+  const remindSet = () => { const r = state.remind || {}; return { on: r.on === true, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) ? r.time : '19:00' }; };
+  function syncRemind() {
+    if (!canRemind) return;
+    const { on, time } = remindSet(), now = L.today(), daily = liveTargets().daily;
+    const [h, m] = time.split(':').map(Number);
+    const done = daily.length > 0 && daily.every(x => L.targetNow(x.kr, x.target, state.logs, now).hit);
+    native.remind(on, h, m, daily.length ? `Ada ${daily.length} target harian. Yuk, catat progresmu hari ini.` : 'Sempatkan satu langkah kecil untuk impianmu hari ini.', done ? now : '');
+  }
+  window.asaNotif = ok => toast(ok ? 'Notifikasi terkirim. Cek di bagian atas layar.' : 'Notifikasi belum diizinkan. Nyalakan di Pengaturan HP > Aplikasi > Asa > Notifikasi.');
+
   const badgeText = fresh => fresh.length ? `Penghargaan baru: ${fresh.map(b => b.name).join(', ')}.` : '';
 
   function addLog(dream, kr, target, date, amount) {
@@ -175,9 +189,22 @@
   const header = (title, sub, right = '') => `<header class="top"><div><h1>${title}</h1>${sub ? `<p class="soft">${sub}</p>` : ''}</div>${right}</header>`;
   const addBtn = (act, label) => `<button class="icon glass" data-act="${act}" aria-label="${label}">${icon('plus')}</button>`;
 
+  // ---------- Pasang sebagai aplikasi ----------
+  let installer = null; // diisi browser kalau Asa siap dipasang
+  const installed = () => !!native || navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const isApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const canOffer = () => !installed() && self === top && (installer || isApple);
+  let hideOffer = false;
+  try { hideOffer = localStorage.getItem('asa-pasang') === 'nanti'; } catch (e) { /* tidak apa-apa */ }
+  const offerCard = () => canOffer() && !hideOffer ? `<div class="card glass" data-flip="pasang" style="display:grid;gap:12px"><div><h3>Pasang Asa di HP</h3>
+    <p class="small soft">Buka langsung dari layar utama, tanpa alamat browser, dan tetap jalan saat offline.</p></div>
+    <div class="chips"><button class="btn" data-act="install">Pasang</button><button class="btn quiet" data-act="installLater">Nanti saja</button></div></div>` : '';
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e; render(); });
+  addEventListener('appinstalled', () => { installer = null; render(); toast('Asa terpasang. Cari ikonnya di layar utama.'); });
+
   // ---------- Halaman ----------
   function pageWelcome() {
-    return `${rise(0.36, 'Setiap impian mulai dari satu langkah kecil', '', 'peach')}
+    return `${rise(0.36, 'Setiap impian mulai dari satu langkah kecil', '', 'peach')}${offerCard()}
       <section style="justify-items:center;text-align:center;gap:14px;max-width:460px;margin:auto">
         <h1>Mau wujudin apa dalam hidupmu?</h1>
         <p class="soft">Tulis impian besarmu, pecah jadi hasil yang bisa diukur, lalu Asa bantu susun target harian, mingguan, atau bulanannya.</p>
@@ -201,6 +228,7 @@
       <div class="cols"><section style="gap:14px">
         ${rise(avg, state.dreams.length > 1 ? `rata-rata dari ${state.dreams.length} impian` : esc(state.dreams[0].title), `<span>${st ? `${st} hari berturut-turut` : 'Catat progres pertamamu hari ini'}</span><span>${all.length ? `${hits}/${all.length} target beres` : ''}</span>`, 'peach', 'home')}
         ${pend.length ? `<a class="card glass split" style="color:inherit;text-decoration:none;align-items:center" href="#evaluasi"><span><b>${pend.length} target belum tercapai</b><br><span class="small soft">Lihat sebabnya dan atur ulang langkahmu.</span></span><span class="btn quiet">Evaluasi</span></a>` : ''}
+        ${offerCard()}
       </section>
       <div style="display:grid;gap:22px;align-content:start">${lists.join('') || `<div class="card glass empty"><h2>${state.dreams.every(d => L.dreamProgress(d, state.logs) >= 1) ? 'Semua impianmu tercapai!' : 'Belum ada target berkala'}</h2><p class="soft">Tambahkan target harian, mingguan, atau bulanan dari halaman impianmu, atau tulis impian baru.</p><a class="btn" style="text-decoration:none" href="#impian">Buka Impian</a></div>`}</div></div>`;
   }
@@ -617,17 +645,28 @@
     openSheet('Pengaturan', `
       <label class="f"><span>Nama panggilan</span><input name="name" maxlength="30" autocomplete="given-name" value="${esc(state.name)}" placeholder="Mau dipanggil apa?"></label>
       <fieldset><legend>Tampilan</legend>${seg('theme', state.theme, [['auto', 'Ikut perangkat'], ['light', 'Terang'], ['dark', 'Gelap']], '')}</fieldset>
-      <fieldset><legend>Data kamu</legend><p class="small soft">Impian dan curhatmu hanya tersimpan di browser perangkat ini. Unduh cadangan sesekali supaya aman saat ganti HP atau membersihkan browser.</p>
+      ${canRemind ? `<fieldset><legend>Pengingat harian</legend>${seg('remind', remindSet().on ? 'on' : 'off', [['off', 'Mati'], ['on', 'Nyala']], '')}
+        <label class="f"><span>Jam</span><input type="time" name="remindTime" value="${remindSet().time}"></label>
+        <button type="button" class="btn quiet" data-act="testNotif">Coba notifikasi</button></fieldset>` : ''}
+      <fieldset><legend>Data kamu</legend><p class="small soft">Impian dan curhatmu hanya tersimpan di perangkat ini. Unduh cadangan sesekali supaya aman saat ganti HP, menghapus aplikasi, atau membersihkan browser.</p>
         <button type="button" class="btn quiet" data-act="export">Unduh cadangan</button>
         <label class="btn quiet" style="cursor:pointer">Pulihkan dari cadangan<input type="file" id="restore" accept="application/json,.json" style="position:absolute;opacity:0;width:1px;height:1px"></label>
         <button type="button" class="btn danger" data-act="reset">Hapus semua data</button></fieldset>
+      ${installed() || self !== top ? '' : `<fieldset><legend>Pasang di HP</legend>${canOffer() ? '<button type="button" class="btn quiet" data-act="install">Pasang Asa</button>' : '<p class="small soft">Buka menu browser, lalu pilih Instal aplikasi atau Tambahkan ke layar utama.</p>'}</fieldset>`}
       <p class="small soft">Asa versi ${VERSION}</p>`,
-      'Simpan pengaturan', f => { state.name = f.get('name').trim(); state.theme = f.get('theme'); setTheme(); closeSheet(true); commit(); toast('Pengaturan tersimpan'); });
+      'Simpan pengaturan', f => { state.name = f.get('name').trim(); state.theme = f.get('theme'); setTheme();
+        if (canRemind) { state.remind = { on: f.get('remind') === 'on', time: f.get('remindTime') }; if (state.remind.on) native.allowNotif(false); }
+        closeSheet(true); commit(); toast('Pengaturan tersimpan'); });
   }
   function setTheme() {
     if (state.theme === 'light' || state.theme === 'dark') document.documentElement.dataset.theme = state.theme;
     else delete document.documentElement.dataset.theme;
+    tellTheme();
   }
+  /** Samakan warna bilah atas dan bawah HP dengan langit Asa. */
+  const darkMode = matchMedia('(prefers-color-scheme: dark)');
+  function tellTheme() { if (native) native.theme(state.theme === 'dark' || (state.theme !== 'light' && darkMode.matches)); }
+  darkMode.addEventListener('change', tellTheme);
   sheet.addEventListener('change', async e => {
     if (e.target.id !== 'restore' || !e.target.files[0]) return;
     let data = null;
@@ -642,6 +681,15 @@
   // ---------- Semua tombol ----------
   const ACTS = {
     close: () => closeSheet(),
+    install: async () => {
+      if (installer) {
+        const p = installer; installer = null; // satu tawaran hanya bisa dipakai sekali
+        if (sheet.open) closeSheet(true);
+        p.prompt(); await p.userChoice; render();
+      } else if (isApple) ask('Pasang di iPhone', 'Buka halaman ini di Safari, tekan tombol Bagikan, lalu pilih Tambah ke Layar Utama.', 'Mengerti', () => {});
+    },
+    testNotif: () => native.allowNotif(true),
+    installLater: () => { hideOffer = true; try { localStorage.setItem('asa-pasang', 'nanti'); } catch (e) { /* tidak apa-apa */ } render(); toast('Oke. Kapan saja bisa dari Pengaturan.'); },
     newDream: () => dreamSheet(), editDream: b => dreamSheet(findDream(b.dataset.id)), settings: settingsSheet,
     sample: () => { state = S.sample(); commit(); toast('Ini data contoh. Hapus lewat Pengaturan kalau sudah siap mulai.'); },
     log: b => { const x = findTarget(b.dataset.id); logSheet(x.dream, x.kr, x.target); },
@@ -669,11 +717,12 @@
     addTarget: b => { const k = draft.krs[b.dataset.i]; k.targets.push(makeTarget(k, b.dataset.kind)); dirty = true; redraw(b.dataset.kind === 'habit' ? `#h${b.dataset.i}_${k.targets.length - 1}` : ''); },
     rmTarget: b => { draft.krs[b.dataset.i].targets.splice(b.dataset.j, 1); dirty = true; redraw(); },
     export: () => {
+      if (native) return native.save(`asa-cadangan-${L.today()}.json`, JSON.stringify(state, null, 2));
       const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
       a.href = url; a.download = `asa-cadangan-${L.today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
     },
     reset: () => ask('Hapus semua data?', 'Impian, progres, dan catatanmu hilang permanen dari perangkat ini.', 'Hapus semua', () => {
-      state = S.empty(); setTheme(); closeSheet(true); S.save(state); go('beranda', () => { render(); toast('Semua data dihapus'); });
+      state = S.empty(); setTheme(); closeSheet(true); S.save(state); syncRemind(); go('beranda', () => { render(); toast('Semua data dihapus'); });
     })
   };
   document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b || !ACTS[b.dataset.act]) return; if (b.dataset.act !== 'close') M.setOrigin(b); ACTS[b.dataset.act](b); });
@@ -684,8 +733,16 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && shown !== L.today()) { shown = L.today(); render(); } });
   addEventListener('storage', e => { if (e.key && e.key.startsWith('asa-')) { state = S.load(); render(); } });
 
-  if (state.theme !== 'auto') setTheme();
-  render();
+  // Tombol back di aplikasi Android: tutup jendela dulu, lalu kembali dari detail. Selain itu keluar.
+  window.asaBack = () => {
+    if (askBox.open) M.close(askBox); else if (cheerBox.open) M.close(cheerBox); else if (sheet.open) closeSheet();
+    else if (isDeep()) history.back(); else return false;
+    return true;
+  };
+  window.asaSaved = ok => toast(ok ? 'Cadangan tersimpan' : 'Cadangan belum tersimpan. Coba pilih folder lain.');
+
+  if (state.theme !== 'auto') setTheme(); else tellTheme();
+  render(); syncRemind();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 })();

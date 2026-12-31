@@ -32,9 +32,13 @@ git push -u origin main
 ## Pasang di HP
 
 - **iPhone**: buka alamatnya di Safari, tekan Bagikan, lalu **Tambah ke Layar Utama**.
-- **Android**: buka di Chrome, menu titik tiga, lalu **Instal aplikasi**.
+- **Android**: buka di Chrome, lalu tekan **Pasang** di Beranda (atau menu titik tiga, **Instal aplikasi**).
 
 Di iPhone langkah ini penting: Safari bisa menghapus data situs yang lama tidak dibuka kalau belum dipasang. Pasang dulu, baru isi datanya.
+
+## Aplikasi Android (APK)
+
+`.github/workflows/apk.yml` merakit APK setiap kali kode berubah dan menaruhnya di **Releases** sebagai `asa.apk`. Butuh satu secret bernama `ASA_KUNCI` (Settings > Secrets and variables > Actions). Kunci ini jangan pernah ditaruh di dalam repository.
 
 ## Data dan privasi
 
