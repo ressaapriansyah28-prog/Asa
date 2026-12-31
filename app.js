@@ -4,6 +4,7 @@
   const L = window.Logic, S = window.Store, M = window.Motion;
   const $ = (q, el = document) => el.querySelector(q);
   const view = $('#view'), sheet = $('#sheet'), askBox = $('#ask'), cheerBox = $('#cheer'), toastBox = $('#toast');
+  const VERSION = 5; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
   let state = S.load();
 
   // ---------- Pembantu ----------
@@ -373,7 +374,8 @@
         if (!date || date > now) return fail('Pilih tanggal hari ini atau sebelumnya.', '[name=date]');
         closeSheet(true); addLog(dream, kr, target, date, n);
       });
-    // Keyboard HP menunggu sampai jendela selesai terbuka, supaya animasinya tidak tersendat.
+    // Di layar sentuh keyboard baru muncul saat kolomnya diketuk, supaya jendela tidak terdorong saat terbuka.
+    if (matchMedia('(pointer: coarse)').matches) return;
     const field = $('[name=amount]', sheet);
     setTimeout(() => { if (sheet.open && field.isConnected && !/INPUT|SELECT/.test(document.activeElement.nodeName)) field.focus({ preventScroll: true }); }, 380);
   }
@@ -593,7 +595,8 @@
       <fieldset><legend>Data kamu</legend><p class="small soft">Impian dan curhatmu hanya tersimpan di browser perangkat ini. Unduh cadangan sesekali supaya aman saat ganti HP atau membersihkan browser.</p>
         <button type="button" class="btn quiet" data-act="export">Unduh cadangan</button>
         <label class="btn quiet" style="cursor:pointer">Pulihkan dari cadangan<input type="file" id="restore" accept="application/json,.json" style="position:absolute;opacity:0;width:1px;height:1px"></label>
-        <button type="button" class="btn danger" data-act="reset">Hapus semua data</button></fieldset>`,
+        <button type="button" class="btn danger" data-act="reset">Hapus semua data</button></fieldset>
+      <p class="small soft">Asa versi ${VERSION}</p>`,
       'Simpan pengaturan', f => { state.name = f.get('name').trim(); state.theme = f.get('theme'); setTheme(); closeSheet(true); commit(); toast('Pengaturan tersimpan'); });
   }
   function setTheme() {
@@ -659,5 +662,5 @@
   if (state.theme !== 'auto') setTheme();
   render();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 })();
