@@ -1,0 +1,502 @@
+# Merakit aplikasi Android (APK) Asa dan menaruhnya di Releases.
+# Butuh satu secret bernama ASA_KUNCI, yaitu kunci tanda tangan aplikasi.
+name: Rakit APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/apk.yml', 'index.html', 'css/**', 'js/**', 'icons/**']
+
+permissions:
+  contents: write
+
+concurrency: apk
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Ambil kode Asa
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" web
+          mkdir android
+
+      - name: Siapkan alat Android
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q aapt apksigner zipalign dalvik-exchange libandroid-23-java default-jdk-headless
+
+      - name: Tulis kode aplikasi Android
+        working-directory: android
+        run: |
+          mkdir -p src/id/asa/app res/values res/values-night res/drawable res/mipmap-anydpi-v26 res/mipmap-xxxhdpi
+          cat > AndroidManifest.xml <<'AKHIR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="id.asa.app">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="Asa"
+                  android:theme="@style/Asa">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|fontScale|locale|layoutDirection"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <receiver
+                      android:name=".Reminder"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="android.intent.action.TIME_SET" />
+                          <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          AKHIR
+          cat > src/id/asa/app/MainActivity.java <<'AKHIR'
+          package id.asa.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.net.http.SslError;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.Window;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.SslErrorHandler;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import java.io.ByteArrayInputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          /**
+           * Menampilkan Asa langsung dari GitHub Pages, jadi memperbarui GitHub otomatis memperbarui aplikasi ini.
+           * Kalau situsnya tidak bisa dibuka (misalnya offline saat pertama dipakai), salinan di dalam APK yang tampil.
+           * Alamatnya tetap sama di kedua keadaan, sehingga data pengguna juga sama.
+           */
+          public class MainActivity extends Activity {
+              // Data pengguna terikat pada HOST. Kalau alamat GitHub Pages berubah, data harus dipindah lewat cadangan.
+              private static final String HOST = "@HOST@";
+              private static final String BASE = "@BASE@"; // huruf besar dan kecil berpengaruh
+              private static final String HOME = "https://" + HOST + BASE;
+              private static final int PICK = 1, SAVE = 2, ALLOW = 3, ALLOW_TEST = 4;
+              private static final String NOTIFY = "android.permission.POST_NOTIFICATIONS";
+              private static final int LIGHT_STATUS = 0x2000, LIGHT_NAV = 0x10;
+
+              private WebView web;
+              private ValueCallback<Uri[]> picking;
+              private String pendingText;
+              private volatile boolean bundled; // true = pakai salinan di dalam APK
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.TRANSPARENT);
+                  web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  web.setVerticalScrollBarEnabled(false);
+                  setContentView(web);
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(false);
+                  s.setTextZoom(100);
+
+                  web.setWebViewClient(new Client());
+                  web.setWebChromeClient(new Chrome());
+                  web.addJavascriptInterface(new Bridge(), "AsaApp");
+                  web.loadUrl(HOME);
+              }
+
+              private class Client extends WebViewClient {
+                  @Override
+                  public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                      Uri u = request.getUrl();
+                      if (ours(u)) {
+                          if (!bundled) return null; // ambil dari GitHub
+                          String path = u.getPath().substring(BASE.length());
+                          if (path.isEmpty()) path = "index.html";
+                          try {
+                              InputStream in = getAssets().open("www/" + path);
+                              String type = type(path);
+                              return new WebResourceResponse(type, type.startsWith("image/") ? null : "utf-8", in);
+                          } catch (IOException e) {
+                              // file tidak ada, jawab 404 di bawah
+                          }
+                      }
+                      WebResourceResponse none = new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                      none.setStatusCodeAndReasonPhrase(404, "Not Found");
+                      return none;
+                  }
+
+                  @Override
+                  public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                      return !ours(Uri.parse(url));
+                  }
+
+                  @Override
+                  public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                      if (request.isForMainFrame()) useBundled();
+                  }
+
+                  @Override
+                  public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                      if (request.isForMainFrame()) useBundled();
+                  }
+
+                  @Override
+                  public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                      handler.cancel();
+                      useBundled();
+                  }
+              }
+
+              private static boolean ours(Uri u) {
+                  return "https".equals(u.getScheme()) && HOST.equals(u.getHost()) && u.getPath() != null && u.getPath().startsWith(BASE);
+              }
+
+              private void useBundled() {
+                  if (bundled) return;
+                  bundled = true;
+                  web.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          web.loadUrl(HOME);
+                      }
+                  });
+              }
+
+              private static String type(String path) {
+                  if (path.endsWith(".html")) return "text/html";
+                  if (path.endsWith(".css")) return "text/css";
+                  if (path.endsWith(".js")) return "text/javascript";
+                  if (path.endsWith(".png")) return "image/png";
+                  return "application/json";
+              }
+
+              private class Chrome extends WebChromeClient {
+                  @Override
+                  public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                      if (picking != null) picking.onReceiveValue(null);
+                      picking = callback;
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("*/*");
+                      try {
+                          startActivityForResult(i, PICK);
+                      } catch (RuntimeException e) {
+                          picking = null;
+                          return false;
+                      }
+                      return true;
+                  }
+              }
+
+              /** Mulai Android 13 notifikasi butuh izin pengguna. */
+              private boolean mayNotify() {
+                  return Build.VERSION.SDK_INT < 33 || checkSelfPermission(NOTIFY) == PackageManager.PERMISSION_GRANTED;
+              }
+
+              private void tell(String js) {
+                  web.evaluateJavascript(js, null);
+              }
+
+              private void test() {
+                  tell("window.asaNotif && asaNotif(" + Reminder.show(this, "Notifikasi Asa sudah aktif. Sampai ketemu di jam pengingatmu!") + ")");
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+                  if (!mayNotify()) tell("window.asaNotif && asaNotif(false)");
+                  else if (code == ALLOW_TEST) test();
+              }
+
+              private class Bridge {
+                  @JavascriptInterface
+                  public void remind(boolean on, int hour, int minute, String text, String done) {
+                      Reminder.prefs(MainActivity.this).edit().putBoolean("on", on).putInt("hour", hour).putInt("minute", minute)
+                              .putString("text", text).putString("done", done).apply();
+                      Reminder.schedule(MainActivity.this);
+                  }
+
+                  @JavascriptInterface
+                  public void allowNotif(final boolean test) {
+                      runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              if (!mayNotify()) requestPermissions(new String[]{NOTIFY}, test ? ALLOW_TEST : ALLOW);
+                              else if (test) test();
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void theme(final boolean dark) {
+                      runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              Window w = getWindow();
+                              int top = Color.parseColor(dark ? "#0f1c2d" : "#c9deeb");
+                              w.setStatusBarColor(top);
+                              w.setNavigationBarColor(Color.parseColor(dark ? "#5b4650" : "#f9d6cb"));
+                              w.getDecorView().setBackgroundColor(top);
+                              w.getDecorView().setSystemUiVisibility(dark ? 0 : LIGHT_STATUS | LIGHT_NAV);
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void save(final String name, final String text) {
+                      runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              pendingText = text;
+                              Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                              i.addCategory(Intent.CATEGORY_OPENABLE);
+                              i.setType("application/json");
+                              i.putExtra(Intent.EXTRA_TITLE, name);
+                              try {
+                                  startActivityForResult(i, SAVE);
+                              } catch (RuntimeException e) {
+                                  saved(false);
+                              }
+                          }
+                      });
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int code, int result, Intent data) {
+                  Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+                  if (code == PICK && picking != null) {
+                      picking.onReceiveValue(uri == null ? null : new Uri[]{uri});
+                      picking = null;
+                  } else if (code == SAVE && uri != null && pendingText != null) {
+                      boolean ok = true;
+                      try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                          out.write(pendingText.getBytes("UTF-8"));
+                      } catch (IOException | RuntimeException e) {
+                          ok = false;
+                      }
+                      saved(ok);
+                  }
+                  if (code == SAVE) pendingText = null;
+              }
+
+              private void saved(boolean ok) {
+                  web.evaluateJavascript("window.asaSaved && asaSaved(" + ok + ")", null);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("!!(window.asaBack && asaBack())", new ValueCallback<String>() {
+                      @Override
+                      public void onReceiveValue(String handled) {
+                          if (!"true".equals(handled)) finish();
+                      }
+                  });
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  web.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  web.onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  web.destroy();
+                  super.onDestroy();
+              }
+          }
+          AKHIR
+          cat > src/id/asa/app/Reminder.java <<'AKHIR'
+          package id.asa.app;
+
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Calendar;
+          import java.util.Date;
+          import java.util.Locale;
+
+          /** Pengingat harian. Jadwalnya dipasang lagi setelah HP dinyalakan ulang atau jamnya diubah. */
+          public class Reminder extends BroadcastReceiver {
+              private static final String RING = "id.asa.app.RING", CHANNEL = "pengingat";
+
+              static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("pengingat", Context.MODE_PRIVATE);
+              }
+
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  SharedPreferences p = prefs(c);
+                  if (RING.equals(i.getAction()) && p.getBoolean("on", false)) {
+                      String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+                      // Kalau semua target harian sudah beres hari ini, tidak perlu diingatkan.
+                      if (!today.equals(p.getString("done", ""))) show(c, p.getString("text", "Yuk, catat progresmu hari ini."));
+                  }
+                  schedule(c);
+              }
+
+              static void schedule(Context c) {
+                  SharedPreferences p = prefs(c);
+                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                  PendingIntent ring = PendingIntent.getBroadcast(c, 0, new Intent(c, Reminder.class).setAction(RING), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                  am.cancel(ring);
+                  if (!p.getBoolean("on", false)) return;
+                  Calendar next = Calendar.getInstance();
+                  next.set(Calendar.HOUR_OF_DAY, p.getInt("hour", 19));
+                  next.set(Calendar.MINUTE, p.getInt("minute", 0));
+                  next.set(Calendar.SECOND, 0);
+                  next.set(Calendar.MILLISECOND, 0);
+                  if (next.getTimeInMillis() <= System.currentTimeMillis()) next.add(Calendar.DATE, 1);
+                  am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.getTimeInMillis(), ring);
+              }
+
+              static boolean show(Context c, String text) {
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  try {
+                      // Saluran notifikasi ada sejak Android 8, sedangkan alat rakitnya memakai Android 6, jadi dipanggil lewat reflection.
+                      Class<?> type = Class.forName("android.app.NotificationChannel");
+                      Object channel = type.getConstructor(String.class, CharSequence.class, int.class).newInstance(CHANNEL, "Pengingat target", 3);
+                      NotificationManager.class.getMethod("createNotificationChannel", type).invoke(nm, channel);
+                      Notification.Builder b = Notification.Builder.class.getConstructor(Context.class, String.class).newInstance(c, CHANNEL);
+                      Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      b.setSmallIcon(R.drawable.ic_sun).setColor(0xff2b6077).setContentTitle("Asa").setContentText(text)
+                              .setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true)
+                              .setContentIntent(PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+                      nm.notify(1, b.build());
+                      return true;
+                  } catch (ReflectiveOperationException | RuntimeException e) {
+                      return false;
+                  }
+              }
+          }
+          AKHIR
+          cat > res/values/style.xml <<'AKHIR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="top">#c9deeb</color>
+              <color name="bottom">#f9d6cb</color>
+              <style name="Asa" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:windowBackground">@color/top</item>
+                  <item name="android:statusBarColor">@color/top</item>
+                  <item name="android:navigationBarColor">@color/bottom</item>
+              </style>
+          </resources>
+          AKHIR
+          cat > res/values-night/style.xml <<'AKHIR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="top">#0f1c2d</color>
+              <color name="bottom">#5b4650</color>
+              <style name="Asa" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/top</item>
+                  <item name="android:statusBarColor">@color/top</item>
+                  <item name="android:navigationBarColor">@color/bottom</item>
+              </style>
+          </resources>
+          AKHIR
+          cat > res/mipmap-anydpi-v26/ic_launcher.xml <<'AKHIR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@mipmap/ic_scene" />
+              <foreground android:drawable="@android:color/transparent" />
+          </adaptive-icon>
+          AKHIR
+          cat > res/drawable/ic_sun.xml <<'AKHIR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#ffffffff" android:pathData="M3,17h18v2H3zM6,15.5a6,6 0 0,1 12,0zM11,4h2v4h-2zM3.600,8.400l1.400,-1.400l2.600,2.600l-1.400,1.400zM19,7l1.400,1.400l-2.600,2.600l-1.400,-1.400z" />
+          </vector>
+          AKHIR
+          # Alamat GitHub Pages diambil otomatis dari nama akun dan repository
+          HOST="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]').github.io"
+          BASE="/${GITHUB_REPOSITORY#*/}/"
+          sed -i "s|@HOST@|$HOST|; s|@BASE@|$BASE|" src/id/asa/app/MainActivity.java
+          cp ../web/icons/icon-512.png res/mipmap-xxxhdpi/ic_scene.png
+          echo "Aplikasi membuka https://$HOST$BASE"
+
+      - name: Rakit dan tanda tangani
+        working-directory: android
+        env:
+          ASA_KUNCI: ${{ secrets.ASA_KUNCI }}
+        run: |
+          set -o pipefail
+          if [ -z "$ASA_KUNCI" ]; then
+            echo "::error::Secret ASA_KUNCI belum ada. Buka Settings > Secrets and variables > Actions > New repository secret, isi nama ASA_KUNCI, lalu tempel isi kunci-untuk-github.txt."
+            exit 1
+          fi
+          ASA_KUNCI="$(printf '%s' "$ASA_KUNCI" | tr -d '[:space:]')"
+          printf '%s' "${ASA_KUNCI%%:*}" > "$RUNNER_TEMP/sandi.txt"
+          printf '%s' "${ASA_KUNCI#*:}" | base64 -d > "$RUNNER_TEMP/kunci.jks"
+          JAR=/usr/lib/android-sdk/platforms/android-23/android.jar
+          NAMA="$(sed -n 's/.*const VERSION = \([0-9]*\);.*/\1/p' ../web/js/app.js)"
+          KODE=$((100 + GITHUB_RUN_NUMBER))
+          mkdir -p gen classes assets/www
+          cp -r ../web/index.html ../web/css ../web/js ../web/icons ../web/manifest.webmanifest ../web/sw.js assets/www/
+          aapt package -f -m -J gen -M AndroidManifest.xml -S res -A assets -I "$JAR" --min-sdk-version 26 --target-sdk-version 34 --version-code "$KODE" --version-name "${NAMA:-1}" -F raw.apk
+          javac -nowarn --release 8 -cp "$JAR" -d classes gen/id/asa/app/*.java src/id/asa/app/*.java
+          dalvik-exchange --dex --min-sdk-version=26 --output=classes.dex classes
+          aapt add raw.apk classes.dex
+          zipalign -f 4 raw.apk aligned.apk
+          apksigner sign --ks "$RUNNER_TEMP/kunci.jks" --ks-pass "file:$RUNNER_TEMP/sandi.txt" --out asa.apk aligned.apk
+          apksigner verify asa.apk
+          rm -f "$RUNNER_TEMP/kunci.jks" "$RUNNER_TEMP/sandi.txt"
+
+      - name: Taruh di Releases
+        working-directory: android
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          CATATAN="Unduh asa.apk di HP Android, lalu pasang. Untuk update, pasang langsung di atas versi lama."
+          if gh release view apk >/dev/null 2>&1; then
+            gh release upload apk asa.apk --clobber
+          else
+            gh release create apk asa.apk --title "Asa untuk Android" --notes "$CATATAN" --latest
+          fi
