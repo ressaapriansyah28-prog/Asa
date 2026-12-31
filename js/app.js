@@ -4,7 +4,7 @@
   const L = window.Logic, S = window.Store, M = window.Motion;
   const $ = (q, el = document) => el.querySelector(q);
   const view = $('#view'), sheet = $('#sheet'), askBox = $('#ask'), cheerBox = $('#cheer'), toastBox = $('#toast');
-  const VERSION = 5; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
+  const VERSION = 6; // naikkan bersama CACHE di sw.js setiap kali ada perubahan
   let state = S.load();
 
   // ---------- Pembantu ----------
@@ -305,7 +305,7 @@
   const route = () => location.hash.slice(1) || 'beranda';
   const nav = $('#tabs');
   nav.innerHTML = '<b class="blob" aria-hidden="true"></b>' + TABS.map(([id, name, ic]) => `<a href="#${id}" draggable="false">${icon(ic, 23)}${name}${id === 'evaluasi' ? '<i role="img" hidden></i>' : ''}</a>`).join('');
-  const slideTab = M.tabs(nav, i => { location.hash = TABS[i][0]; });
+  const slideTab = M.tabs(nav, i => go(TABS[i][0]));
 
   let shownRoute = null, listScroll = 0, plainNav = false;
   function render() {
@@ -332,7 +332,32 @@
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   // Geser-kembali di iPhone sudah punya animasi sendiri, jadi jangan dianimasikan dua kali.
   addEventListener('popstate', e => { plainNav = !!e.hasUAVisualTransition; });
+  /** Pindah halaman. Menu saling menggantikan, jadi tombol back dari menu mana pun langsung keluar.
+   *  Hanya halaman detail impian yang menambah langkah, supaya back kembali ke daftar dulu. */
+  let waiting = null;
+  const isDeep = () => !!(history.state && history.state.deep);
+  function go(id, then) {
+    if (id.startsWith('impian-')) {
+      if (isDeep()) location.replace('#' + id); else location.hash = id;
+      try { history.replaceState({ deep: true }, ''); } catch (e) { /* tidak apa-apa, back tetap jalan */ }
+    } else if (isDeep()) {
+      waiting = { id, then }; history.back(); setTimeout(arrive, 500, waiting); return;
+    } else if (id !== route()) location.replace('#' + id);
+    if (then) then();
+  }
+  function arrive(w) {
+    if (!w || waiting !== w) return;
+    waiting = null;
+    if (route() !== w.id) location.replace('#' + w.id);
+    if (w.then) w.then(); else if (route() !== shownRoute) render();
+  }
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[href^="#"]');
+    if (!a || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault(); go(a.getAttribute('href').slice(1));
+  });
   addEventListener('hashchange', () => {
+    if (waiting) return arrive(waiting);
     if (route() !== shownRoute) { render(); view.focus({ preventScroll: true }); }
     plainNav = false;
   });
@@ -541,7 +566,7 @@
     dropOrphans();
     closeSheet(true);
     const fresh = commit();
-    if (at < 0) { location.hash = 'impian-' + saved.id; cheer(saved.icon, 'Impianmu sudah punya jalan', `Mulai dari yang paling kecil dulu. Target pertamamu menunggu di Beranda. ${badgeText(fresh)}`); }
+    if (at < 0) { go('impian-' + saved.id); cheer(saved.icon, 'Impianmu sudah punya jalan', `Mulai dari yang paling kecil dulu. Target pertamamu menunggu di Beranda. ${badgeText(fresh)}`); }
     else toast('Perubahan tersimpan');
   }
   function dropOrphans() {
@@ -626,7 +651,7 @@
     fill: b => { $('[name=amount]', sheet).value = plain(Number(b.dataset.n)); dirty = true; },
     delLog: b => { const l = state.logs.find(l => l.id === b.dataset.id); state.logs = state.logs.filter(x => x !== l); commit(); toast('Catatan progres dihapus', () => { state.logs.push(l); commit(); }); },
     delDream: b => ask('Hapus impian ini?', 'KR, target, dan riwayat progresnya ikut terhapus. Catatan curhatmu tetap ada.', 'Hapus', () => {
-      state.dreams = state.dreams.filter(d => d.id !== b.dataset.id); dropOrphans(); closeSheet(true); location.hash = 'impian'; commit(); toast('Impian dihapus');
+      state.dreams = state.dreams.filter(d => d.id !== b.dataset.id); dropOrphans(); S.save(state); closeSheet(true); go('impian', () => { commit(); toast('Impian dihapus'); });
     }),
     review: b => { const r = L.pendingReviews(state, L.today()).find(r => r.key === b.dataset.key); if (r) reviewSheet(r); else render(); },
     newNote: b => noteSheet(null, b.dataset.dream), editNote: b => noteSheet(state.notes.find(n => n.id === b.dataset.id)),
@@ -648,7 +673,7 @@
       a.href = url; a.download = `asa-cadangan-${L.today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
     },
     reset: () => ask('Hapus semua data?', 'Impian, progres, dan catatanmu hilang permanen dari perangkat ini.', 'Hapus semua', () => {
-      state = S.empty(); setTheme(); closeSheet(true); S.save(state); location.hash = 'beranda'; render(); toast('Semua data dihapus');
+      state = S.empty(); setTheme(); closeSheet(true); S.save(state); go('beranda', () => { render(); toast('Semua data dihapus'); });
     })
   };
   document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b || !ACTS[b.dataset.act]) return; if (b.dataset.act !== 'close') M.setOrigin(b); ACTS[b.dataset.act](b); });
